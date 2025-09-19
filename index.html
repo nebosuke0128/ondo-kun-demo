@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>ONDO-KUN 📖 (スマホ対応版)</title>
+  <style>
+    body { font-family: "Helvetica Neue", sans-serif; margin:0; padding:2rem; background:#f3f0e8; color:#333; }
+    h1 { text-align:center; margin-bottom:1rem; }
+    .container { max-width:700px; margin:auto; background:#fff; padding:2rem; border-radius:1rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); }
+    textarea { width:100%; height:150px; padding:1rem; border-radius:0.5rem; border:1px solid #ccc; font-size:1rem; overflow-y: auto; }
+    .controls { margin-top:1rem; display:flex; flex-direction:column; gap:0.5rem; }
+    label { font-weight:bold; }
+    input[type="range"] { width:100%; }
+    button { padding:0.75rem; font-size:1rem; background:#2563eb; color:#fff; border:none; border-radius:0.5rem; cursor:pointer; transition:background 0.2s; }
+    button:hover { background:#1d4ed8; }
+    .file-upload { margin-top:1rem; }
+    .log { margin-top:1rem; padding:1rem; background:#f0f4f8; border-radius:0.5rem; font-size:0.9rem; max-height:150px; overflow-y:auto; }
+    .recommended { margin-top:1rem; font-size:0.95rem; background:#e0f2fe; padding:0.5rem 1rem; border-radius:0.5rem; }
+    .progress-container { margin-top:1rem; }
+    .correction-input { margin-top:1rem; display:flex; gap:0.5rem; align-items:center; }
+    .correction-input input { flex:1; padding:0.5rem; border-radius:0.5rem; border:1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>ONDO-KUN 📖 (スマホ対応版)</h1>
+
+    <div class="file-upload">
+      <label for="epubFile">ePubファイルを選択:</label>
+      <input type="file" id="epubFile" accept=".epub">
+    </div>
+
+    <textarea id="text" placeholder="ここにテキストを入力するか、ePubを読み込んでください"></textarea>
+
+    <div class="controls">
+      <div>
+        <label for="voice">声の種類:</label>
+        <select id="voice"></select>
+      </div>
+      <div>
+        <label for="rate">読み上げスピード: <span id="rateValue">1.0</span>x</label>
+        <input type="range" id="rate" min="0.5" max="2" value="1" step="0.1">
+      </div>
+      <div>
+        <label for="pitch">声の高さ: <span id="pitchValue">1.0</span></label>
+        <input type="range" id="pitch" min="0.5" max="2" value="1" step="0.1">
+      </div>
+      <button onclick="speakCorrectedText(document.getElementById('text').value)">読み上げ開始 ▶️</button>
+      <button onclick="stopSpeech()">停止 ⏹</button>
+      <button onclick="activateMicrophone()">マイクオン 🎤</button>
+    </div>
+
+    <div class="correction-input">
+      <input type="text" id="originalText" placeholder="元の読み間違い文字">
+      <input type="text" id="correctedText" placeholder="正しい読み方">
+      <button onclick="addUserCorrectionFromInput()">補正学習 ➕</button>
+    </div>
+
+    <div class="progress-container">
+      <label>進行状況:</label>
+      <progress id="progressBar" value="0" max="1" style="width:100%;"></progress>
+    </div>
+
+    <div class="log" id="log">
+      <strong>読書ログ:</strong>
+      <ul id="logList"></ul>
+    </div>
+
+    <div class="recommended" id="recommended">
+      推奨設定: 読み上げスピード 1.0x, 声の高さ 1.0
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.7.1/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/epubjs/dist/epub.min.js"></script>
+
+  <script>
+    const synth = window.speechSynthesis;
+    const voiceSelect = document.getElementById("voice");
+    const rate = document.getElementById("rate");
+    const pitch = document.getElementById("pitch");
+    const rateValue = document.getElementById("rateValue");
+    const pitchValue = document.getElementById("pitchValue");
+    const logList = document.getElementById("logList");
+    const recommended = document.getElementById("recommended");
+
+    let voices = [];
+    let userLogs = JSON.parse(localStorage.getItem('userLogs') || '[]');
+    let readingDictionary = {
+      "ONDO-KUN": "オンドくん",
+      "AI": "エーアイ",
+      "電子出版": "でんししゅっぱん"
+    };
+
+    // ユーザー補正学習ロード
+    function loadUserCorrections() {
+      let userDict = JSON.parse(localStorage.getItem('userCorrections') || '{}');
+      readingDictionary = { ...readingDictionary, ...userDict };
+    }
+    loadUserCorrections();
+
+    function correctReading(text) {
+      let corrected = text;
+      for (const key in readingDictionary) {
+        const regex = new RegExp(key, "g");
+        corrected = corrected.replace(regex, readingDictionary[key]);
+      }
+      return corrected;
+    }
+
+    function speakCorrectedText(text) {
+      stopSpeech();
+      loadUserCorrections();
+      const correctedText = correctReading(text);
+      const utterance = new SpeechSynthesisUtterance(correctedText);
+
+      // 日本語の音声を優先選択
+      utterance.voice = voices.find(v=>v.lang.startsWith('ja')) || voices[0];
+      utterance.rate = parseFloat(rate.value);
+      utterance.pitch = parseFloat(pitch.value);
+
+      const startTime = Date.now();
+      utterance.onstart = () => addLog(`読み上げ開始 | 文字数: ${correctedText.length}`);
+      utterance.onend = () => {
+        const duration = (Date.now() - startTime)/1000;
+        addLog(`読み上げ終了 | 所要時間: ${duration.toFixed(1)}秒`);
+        saveUserLog(parseFloat(rate.value), parseFloat(pitch.value));
+      };
+      synth.speak(utterance);
+    }
+
+    function stopSpeech() { if (synth.speaking) synth.cancel(); }
+
+    function addUserCorrection(original, corrected) {
+      readingDictionary[original] = corrected;
+      let userDict = JSON.parse(localStorage.getItem('userCorrections') || '{}');
+      userDict[original] = corrected;
+      localStorage.setItem('userCorrections', JSON.stringify(userDict));
+      addLog(`補正学習登録: ${original} → ${corrected}`);
+    }
+
+    function addUserCorrectionFromInput() {
+      const original = document.getElementById('originalText').value.trim();
+      const corrected = document.getElementById('correctedText').value.trim();
+      if(original && corrected) addUserCorrection(original, corrected);
+    }
+
+    function logAction(actionType) { addLog(`操作: ${actionType}`); }
+    function addLog(message) { const li = document.createElement("li"); li.textContent = message; logList.appendChild(li); }
+    function saveUserLog(rateValue, pitchValue) { userLogs.push({rate: rateValue, pitch: pitchValue}); localStorage.setItem('userLogs', JSON.stringify(userLogs)); updateRecommended(); }
+    function updateRecommended() { if(!userLogs.length) return; const avgRate = (userLogs.reduce((sum,l)=>sum+l.rate,0)/userLogs.length).toFixed(1); const avgPitch = (userLogs.reduce((sum,l)=>sum+l.pitch,0)/userLogs.length).toFixed(1); recommended.textContent = `推奨設定: 読み上げスピード ${avgRate}x, 声の高さ ${avgPitch}`; }
+
+    function loadVoices() {
+      voices = synth.getVoices();
+      voiceSelect.innerHTML = '';
+      voices.forEach((voice, i) => {
+        const option = document.createElement("option");
+        option.value = i;
+        option.textContent = `${voice.name} (${voice.lang})`;
+        voiceSelect.appendChild(option);
+      });
+    }
+    loadVoices();
+    if(speechSynthesis.onvoiceschanged !== undefined){ speechSynthesis.onvoiceschanged = loadVoices; }
+
+    rate.addEventListener("input", ()=>{ rateValue.textContent = rate.value; });
+    pitch.addEventListener("input", ()=>{ pitchValue.textContent = pitch.value; });
+
+    // マイク機能オン
+    function activateMicrophone() {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        navigator.mediaDevices.getUserMedia({ audio: true })
+          .then(stream => { addLog("マイクオン"); stream.getTracks().forEach(track => track.stop()); })
+          .catch(err => addLog("マイクエラー: " + err));
+      } else {
+        addLog("マイク非対応");
+      }
+    }
+
+    // ePub読み込み
+    document.getElementById('epubFile').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if(!file) return;
+      const book = ePub(file);
+      book.loaded.spine.then(() => {
+        let textContent = "";
+        book.spine.each(spineItem => {
+          spineItem.load(book.load.bind(book)).then(contents => {
+            textContent += contents.document.body.innerText + "\n";
+            document.getElementById('text').value = textContent;
+          });
+        });
+      });
+    });
+  </script>
+</body>
+</html>
